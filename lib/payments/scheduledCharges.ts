@@ -276,8 +276,7 @@ export async function attemptScheduledCharge(bookingId: string, amountMinor: num
     }
 
     const bookingRow = await client.query(
-      `SELECT status, stripe_customer_id, stripe_payment_method_id, tax_treatment, payment_flow_version, grace_period_started_at, hold_expires_at, next_retry_at
-       FROM bookings WHERE id = $1 FOR UPDATE`,
+      `SELECT status, stripe_customer_id, stripe_payment_method_id, tax_treatment, payment_flow_version, grace_period_started_at, hold_expires_at, next_retry_at,\n       (scheduled_charge_date IS NOT NULL AND scheduled_charge_date <= clock_timestamp()) AS scheduled_charge_due\n       FROM bookings WHERE id = $1 FOR UPDATE`,
       [bookingId]
     );
     if (bookingRow.rows.length === 0) return { kind: "refuse", reason: "booking not found" };
@@ -287,6 +286,9 @@ export async function attemptScheduledCharge(bookingId: string, amountMinor: num
     }
     if (b.payment_flow_version !== "separate_charges_delayed_v1") {
       return { kind: "refuse", reason: "not a separate_charges_delayed_v1 booking — refusing to charge" };
+    }
+    if (b.scheduled_charge_due !== true) {
+      return { kind: "refuse", reason: "scheduled charge date has not arrived or is missing; refusing to charge" };
     }
     if (b.tax_treatment === "unconfigured") {
       return { kind: "refuse", reason: "tax treatment is unconfigured — refusing to create a charge" };

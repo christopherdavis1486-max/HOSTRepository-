@@ -75,13 +75,14 @@ async function createNewFlowBookingWithPaymentMethod(suffix: string, opts?: { ta
   const property = await db.query(`INSERT INTO properties (host_id, name, city, currency, nightly_price, max_guests, status) VALUES ($1, 'SC Stripe Test', 'Liverpool', 'GBP', 100, 2, 'published') RETURNING id`, [hostProfile.rows[0].id]);
   const guestUser = await db.query(`INSERT INTO users (email, password_hash, status) VALUES ($1, 'x', 'active') RETURNING id`, [`b9b-sc-guest-${suffix}@test.host`]);
   const booking = await db.query(
-    `INSERT INTO bookings (property_id, guest_id, host_id, check_in, check_out, guests, status, guest_name, guest_email, cancellation_policy_snapshot, payment_flow_version, tax_treatment, stripe_customer_id, stripe_payment_method_id)
-     VALUES ($1, $2, $3, '2026-12-01', '2026-12-03', 1, 'pending_payment', 'SC Guest', 'sc@test.host', '[]', 'separate_charges_delayed_v1', $4, $5, $6) RETURNING id`,
+    `INSERT INTO bookings (property_id, guest_id, host_id, check_in, check_out, guests, status, guest_name, guest_email, cancellation_policy_snapshot, payment_flow_version, tax_treatment, stripe_customer_id, stripe_payment_method_id, scheduled_charge_date)
+     VALUES ($1, $2, $3, '2026-12-01', '2026-12-03', 1, 'pending_payment', 'SC Guest', 'sc@test.host', '[]', 'separate_charges_delayed_v1', $4, $5, $6, $7) RETURNING id`,
     [
       property.rows[0].id, guestUser.rows[0].id, hostProfile.rows[0].id,
       opts?.taxTreatment ?? "host_remits",
       opts?.noPaymentMethod ? null : "cus_test_fake",
       opts?.noPaymentMethod ? null : "pm_test_fake",
+      new Date(Date.now() - 60_000),
     ]
   );
   await db.query(
