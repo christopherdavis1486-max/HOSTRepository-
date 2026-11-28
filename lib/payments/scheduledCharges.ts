@@ -217,7 +217,13 @@ async function recordChargeOutcome(
   });
 }
 
+export const STAGING_SCHEDULED_CHARGE_TEST_BOOKING_ID = "8e1973ea-e8d0-4d70-9816-b9fa1a9d7674";
+
 export async function attemptScheduledCharge(bookingId: string, amountMinor: number, currency: string): Promise<{ attempted: boolean; reason?: string; outcome?: string }> {
+  if (process.env.HOST_STAGING_ACCEPTANCE_MODE === "scheduled_charge_test" &&
+      bookingId !== STAGING_SCHEDULED_CHARGE_TEST_BOOKING_ID) {
+    return { attempted: false, reason: "Scheduled-charge test mode permits only the fixed staging test booking" };
+  }
   if (!isAutomatedOffSessionChargingEnabled()) {
     return { attempted: false, reason: "ENABLE_AUTOMATED_OFFSESSION_CHARGING is not set — automated off-session charging is disabled" };
   }

@@ -95,6 +95,25 @@ async function createNewFlowBookingWithPaymentMethod(suffix: string, opts?: { ta
   return booking.rows[0].id as string;
 }
 
+test("scheduled-charge test mode refuses every non-allowlisted booking", async () => {
+  const previousMode = process.env.HOST_STAGING_ACCEPTANCE_MODE;
+  const previousFlag = process.env.ENABLE_AUTOMATED_OFFSESSION_CHARGING;
+  process.env.HOST_STAGING_ACCEPTANCE_MODE = "scheduled_charge_test";
+  process.env.ENABLE_AUTOMATED_OFFSESSION_CHARGING = "true";
+  try {
+    const result = await attemptScheduledCharge(
+      "00000000-0000-4000-8000-000000000001", 20000, "GBP"
+    );
+    assert.equal(result.attempted, false);
+    assert.match(result.reason ?? "", /permits only the fixed staging test booking/);
+  } finally {
+    if (previousMode === undefined) delete process.env.HOST_STAGING_ACCEPTANCE_MODE;
+    else process.env.HOST_STAGING_ACCEPTANCE_MODE = previousMode;
+    if (previousFlag === undefined) delete process.env.ENABLE_AUTOMATED_OFFSESSION_CHARGING;
+    else process.env.ENABLE_AUTOMATED_OFFSESSION_CHARGING = previousFlag;
+  }
+});
+
 test("a genuinely successful off-session charge is recorded correctly", async () => {
   const suffix = crypto.randomBytes(4).toString("hex");
   const bookingId = await createNewFlowBookingWithPaymentMethod(suffix);

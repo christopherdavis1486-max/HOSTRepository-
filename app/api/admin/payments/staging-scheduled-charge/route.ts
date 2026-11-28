@@ -3,6 +3,7 @@ import { requirePermission } from "@/lib/auth/permissions";
 import { AuthError } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import {
+  STAGING_SCHEDULED_CHARGE_TEST_BOOKING_ID,
   attemptScheduledCharge,
   findBookingsDueForScheduledCharge,
 } from "@/lib/payments/scheduledCharges";
@@ -12,7 +13,7 @@ export const maxDuration = 90;
 
 const STAGING_ORIGIN =
   "https://host-git-host-staging-preview-host-team1.vercel.app";
-const BOOKING_ID = "8e1973ea-e8d0-4d70-9816-b9fa1a9d7674";
+const BOOKING_ID = STAGING_SCHEDULED_CHARGE_TEST_BOOKING_ID;
 
 function reply(body: unknown, status: number) {
   return NextResponse.json(body, {
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
       [
         session.user.id,
         BOOKING_ID,
-        JSON.stringify({ environment: "preview", acceptanceMode: "saved_card" }),
+        JSON.stringify({ environment: "preview", acceptanceMode: "scheduled_charge_test" }),
       ]
     );
 
