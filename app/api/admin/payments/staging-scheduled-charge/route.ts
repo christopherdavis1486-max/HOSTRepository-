@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
   if (
     process.env.VERCEL_ENV !== "preview" ||
     process.env.VERCEL_GIT_COMMIT_REF !== "host-staging-preview" ||
-    process.env.HOST_STAGING_ACCEPTANCE_MODE !== "saved_card" ||
+    process.env.HOST_STAGING_ACCEPTANCE_MODE !== "scheduled_charge_test" ||
     !process.env.STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
     process.env.ENABLE_DELAYED_CHARGE_BOOKINGS !== "true" ||
     process.env.ENABLE_AUTOMATED_OFFSESSION_CHARGING !== "true"

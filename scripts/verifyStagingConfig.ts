@@ -93,35 +93,44 @@ const stagingFinancialFlags = [
 
 const acceptanceMode = process.env.HOST_STAGING_ACCEPTANCE_MODE ?? "";
 const savedCardAcceptance = acceptanceMode === "saved_card";
-if (acceptanceMode !== "" && !savedCardAcceptance) {
+const scheduledChargeTestAcceptance = acceptanceMode === "scheduled_charge_test";
+const scopedAcceptance = savedCardAcceptance || scheduledChargeTestAcceptance;
+const acceptanceLabel = scheduledChargeTestAcceptance ? "Scheduled-charge test" : "Saved-card";
+
+if (acceptanceMode !== "" && !scopedAcceptance) {
   add("ERROR", "HOST_STAGING_ACCEPTANCE_MODE", "Unsupported acceptance mode.");
 }
 
-if (savedCardAcceptance) {
+if (scopedAcceptance) {
   const stagingOrigin = "https://host-git-host-staging-preview-host-team1.vercel.app";
   if (process.env.VERCEL_ENV !== "preview" ||
       process.env.VERCEL_GIT_COMMIT_REF !== "host-staging-preview") {
-    add("ERROR", "HOST_STAGING_ACCEPTANCE_MODE", "Saved-card acceptance requires the staging Preview branch.");
+    add("ERROR", "HOST_STAGING_ACCEPTANCE_MODE", acceptanceLabel + " acceptance requires the staging Preview branch.");
   }
   if (appOrigin !== stagingOrigin || nextAuthOrigin !== stagingOrigin ||
       webAuthnOrigin !== stagingOrigin) {
-    add("ERROR", "HOST_STAGING_ACCEPTANCE_MODE", "Saved-card acceptance requires the stable staging origin.");
-  }
-  if (process.env.ENABLE_DELAYED_CHARGE_BOOKINGS !== "true") {
-    add("ERROR", "ENABLE_DELAYED_CHARGE_BOOKINGS", "Saved-card acceptance requires explicit true.");
+    add("ERROR", "HOST_STAGING_ACCEPTANCE_MODE", acceptanceLabel + " acceptance requires the stable staging origin.");
   }
   if (process.env.ENABLE_STAGING_UNPAID_INTENT_CLEANUP !== "false") {
-    add("ERROR", "ENABLE_STAGING_UNPAID_INTENT_CLEANUP", "Saved-card acceptance requires cleanup explicitly false.");
+    add("ERROR", "ENABLE_STAGING_UNPAID_INTENT_CLEANUP", acceptanceLabel + " acceptance requires cleanup explicitly false.");
   }
 }
 
 for (const flag of stagingFinancialFlags) {
-  if (savedCardAcceptance && flag === "ENABLE_DELAYED_CHARGE_BOOKINGS") {
+  const allowedEnabledGate =
+    (savedCardAcceptance && flag === "ENABLE_DELAYED_CHARGE_BOOKINGS") ||
+    (scheduledChargeTestAcceptance &&
+      (flag === "ENABLE_DELAYED_CHARGE_BOOKINGS" ||
+       flag === "ENABLE_AUTOMATED_OFFSESSION_CHARGING"));
+
+  if (scopedAcceptance && allowedEnabledGate) {
     if (process.env[flag] === "true") {
-      add("OK", flag, "Booking creation enabled for saved-card acceptance only.");
+      add("OK", flag, acceptanceLabel + " acceptance explicitly enables this scoped gate.");
+    } else {
+      add("ERROR", flag, acceptanceLabel + " acceptance requires this scoped gate explicitly true.");
     }
-  } else if (savedCardAcceptance && process.env[flag] !== "false") {
-    add("ERROR", flag, "Saved-card acceptance requires every execution and recovery gate explicitly false.");
+  } else if (scopedAcceptance && process.env[flag] !== "false") {
+    add("ERROR", flag, acceptanceLabel + " acceptance requires every other execution and recovery gate explicitly false.");
   } else if (value(flag) === "true") {
     add("ERROR", flag, "Must remain disabled during staging readiness validation.");
   } else {

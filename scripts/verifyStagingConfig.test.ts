@@ -143,6 +143,48 @@ test("saved-card acceptance permits booking creation with execution disabled", (
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+const scheduledChargeTestEnv: Record<string, string> = {
+  ...savedCardEnv,
+  HOST_STAGING_ACCEPTANCE_MODE: "scheduled_charge_test",
+  ENABLE_AUTOMATED_OFFSESSION_CHARGING: "true",
+};
+
+test("scheduled-charge test acceptance permits the two scoped charge gates", () => {
+  const result = run(scheduledChargeTestEnv);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+for (const flag of flags.filter(flag =>
+  flag !== "ENABLE_DELAYED_CHARGE_BOOKINGS" &&
+  flag !== "ENABLE_AUTOMATED_OFFSESSION_CHARGING"
+)) {
+  for (const setting of ["true", "", " false "]) {
+    test("scheduled-charge test acceptance rejects other gate " + flag + "=" + JSON.stringify(setting), () => {
+      const result = run({ ...scheduledChargeTestEnv, [flag]: setting });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.ok(result.stdout.includes("[ERROR] " + flag + ":"));
+    });
+  }
+}
+
+const scheduledChargeInvalidContexts: Record<string, string>[] = [
+  { ENABLE_DELAYED_CHARGE_BOOKINGS: "false" },
+  { ENABLE_DELAYED_CHARGE_BOOKINGS: "" },
+  { ENABLE_AUTOMATED_OFFSESSION_CHARGING: "false" },
+  { ENABLE_AUTOMATED_OFFSESSION_CHARGING: "" },
+  { ENABLE_STAGING_UNPAID_INTENT_CLEANUP: "true" },
+  { ENABLE_STAGING_UNPAID_INTENT_CLEANUP: "" },
+  { VERCEL_ENV: "production" },
+  { VERCEL_GIT_COMMIT_REF: "main" },
+  { APP_URL: "https://other.example.test" },
+];
+for (const overrides of scheduledChargeInvalidContexts) {
+  test("scheduled-charge test acceptance rejects invalid context " + JSON.stringify(overrides), () => {
+    const result = run({ ...scheduledChargeTestEnv, ...overrides });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+  });
+}
+
 for (const flag of flags.filter(flag => flag !== "ENABLE_DELAYED_CHARGE_BOOKINGS")) {
   for (const setting of ["true", "", " false "]) {
     test("saved-card acceptance rejects gate " + flag + "=" + JSON.stringify(setting), () => {
