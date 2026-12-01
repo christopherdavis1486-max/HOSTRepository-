@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { db, withTransaction } from "../db";
 import { assertListingReady, ListingReadinessError } from "../hosts/listingReadiness";
 
@@ -14,9 +15,10 @@ export {
 };
 
 export async function assertPropertyCanPublish(
-  propertyId: string
+  propertyId: string,
+  client?: Pick<PoolClient, "query">
 ) {
-  return assertListingReady(propertyId);
+  return assertListingReady(propertyId, client);
 }
 
 export async function getPropertyCompliance(propertyId: string) {

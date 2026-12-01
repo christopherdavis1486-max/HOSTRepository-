@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession, AuthError } from "@/lib/auth/session";
 import { resolveHostPropertyAccess } from "@/lib/auth/hostAccess";
 import { getHostPropertyDetail, updatePropertyForHost } from "@/lib/hosts/hostProperties";
+import { HostPropertiesBusyError } from "@/lib/hosts/hostPropertyLock";
 import { updatePropertySchema, validationErrorResponse } from "@/lib/validation/schemas";
 import { CompliancePublishError } from "@/lib/compliance/propertyCompliance";
 
@@ -56,6 +57,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     }
     if (error instanceof AuthError) {
       return NextResponse.json({ success: false, error: { code: "UNAUTHORIZED", message: error.message } }, { status: error.status });
+    }
+    if (error instanceof HostPropertiesBusyError) {
+      return NextResponse.json({ success: false, error: { code: "PROPERTY_BUSY", message: error.message } }, { status: 503, headers: { "Retry-After": "5" } });
     }
     console.error("[HOST host/properties/update]", error);
     return NextResponse.json({ success: false, error: { code: "UPDATE_FAILED", message: "Unable to update property." } }, { status: 500 });

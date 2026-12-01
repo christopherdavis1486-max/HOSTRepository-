@@ -4634,5 +4634,258 @@
     "functions": {},
     "triggers": {},
     "extensions": []
+  },
+  "050_property_import_batches.sql": {
+    "tables": {
+      "property_import_batches": [
+        {
+          "name": "id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": "gen_random_uuid()"
+        },
+        {
+          "name": "host_profile_id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "created_by_user_id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "client_request_id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "request_sha256",
+          "dataType": "text",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "file_name",
+          "dataType": "text",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "file_sha256",
+          "dataType": "text",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "column_mapping",
+          "dataType": "jsonb",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "ignored_columns",
+          "dataType": "jsonb",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "total_rows",
+          "dataType": "integer",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "status",
+          "dataType": "text",
+          "nullable": false,
+          "defaultExpression": "'previewed'::text"
+        },
+        {
+          "name": "created_at",
+          "dataType": "timestamp with time zone",
+          "nullable": false,
+          "defaultExpression": "clock_timestamp()"
+        },
+        {
+          "name": "import_started_at",
+          "dataType": "timestamp with time zone",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "completed_at",
+          "dataType": "timestamp with time zone",
+          "nullable": true,
+          "defaultExpression": null
+        }
+      ],
+      "property_import_rows": [
+        {
+          "name": "id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": "gen_random_uuid()"
+        },
+        {
+          "name": "batch_id",
+          "dataType": "uuid",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "row_number",
+          "dataType": "integer",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "external_reference",
+          "dataType": "text",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "source_values",
+          "dataType": "jsonb",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "property_input",
+          "dataType": "jsonb",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "status",
+          "dataType": "text",
+          "nullable": false,
+          "defaultExpression": null
+        },
+        {
+          "name": "errors",
+          "dataType": "jsonb",
+          "nullable": false,
+          "defaultExpression": "'[]'::jsonb"
+        },
+        {
+          "name": "duplicate_reason",
+          "dataType": "text",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_property_id",
+          "dataType": "uuid",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_row_number",
+          "dataType": "integer",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_matches",
+          "dataType": "jsonb",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_fingerprint",
+          "dataType": "text",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_approved_fingerprint",
+          "dataType": "text",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_approved_at",
+          "dataType": "timestamp with time zone",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "duplicate_approved_by",
+          "dataType": "uuid",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "attempt_count",
+          "dataType": "integer",
+          "nullable": false,
+          "defaultExpression": "0"
+        },
+        {
+          "name": "property_id",
+          "dataType": "uuid",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "imported_at",
+          "dataType": "timestamp with time zone",
+          "nullable": true,
+          "defaultExpression": null
+        },
+        {
+          "name": "updated_at",
+          "dataType": "timestamp with time zone",
+          "nullable": false,
+          "defaultExpression": "clock_timestamp()"
+        }
+      ]
+    },
+    "constraints": {
+      "property_import_batches_created_by_user_id_fkey": "FOREIGN KEY (created_by_user_id) REFERENCES users(id)",
+      "property_import_batches_file_name_check": "CHECK (((char_length(file_name) >= 1) AND (char_length(file_name) <= 255)))",
+      "property_import_batches_file_sha256_check": "CHECK ((file_sha256 ~ '^[0-9a-f]{64}$'::text))",
+      "property_import_batches_host_profile_id_fkey": "FOREIGN KEY (host_profile_id) REFERENCES host_profiles(id)",
+      "property_import_batches_lifecycle_check": "CHECK ((((status = 'previewed'::text) AND (import_started_at IS NULL) AND (completed_at IS NULL)) OR ((status = 'importing'::text) AND (import_started_at IS NOT NULL) AND (completed_at IS NULL)) OR ((status = 'completed'::text) AND (import_started_at IS NOT NULL) AND (completed_at IS NOT NULL))))",
+      "property_import_batches_pkey": "PRIMARY KEY (id)",
+      "property_import_batches_request_key": "UNIQUE (host_profile_id, client_request_id)",
+      "property_import_batches_request_sha256_check": "CHECK ((request_sha256 ~ '^[0-9a-f]{64}$'::text))",
+      "property_import_batches_status_check": "CHECK ((status = ANY (ARRAY['previewed'::text, 'importing'::text, 'completed'::text])))",
+      "property_import_batches_total_rows_check": "CHECK ((total_rows > 0))",
+      "property_import_rows_approval_check": "CHECK (((duplicate_approved_at IS NULL) = (duplicate_approved_by IS NULL)))",
+      "property_import_rows_approval_fingerprint_check": "CHECK (((duplicate_approved_at IS NULL) = (duplicate_approved_fingerprint IS NULL)))",
+      "property_import_rows_approval_match_check": "CHECK ((duplicate_approved_fingerprint = duplicate_fingerprint))",
+      "property_import_rows_attempt_count_check": "CHECK ((attempt_count >= 0))",
+      "property_import_rows_batch_id_fkey": "FOREIGN KEY (batch_id) REFERENCES property_import_batches(id)",
+      "property_import_rows_duplicate_approved_by_fkey": "FOREIGN KEY (duplicate_approved_by) REFERENCES users(id)",
+      "property_import_rows_duplicate_check": "CHECK (((status <> 'duplicate'::text) OR ((duplicate_reason IS NOT NULL) AND (duplicate_fingerprint IS NOT NULL) AND (duplicate_matches IS NOT NULL))))",
+      "property_import_rows_duplicate_property_id_fkey": "FOREIGN KEY (duplicate_property_id) REFERENCES properties(id) ON DELETE SET NULL",
+      "property_import_rows_duplicate_reason_check": "CHECK ((duplicate_reason = ANY (ARRAY['external_reference'::text, 'name_and_location'::text])))",
+      "property_import_rows_imported_check": "CHECK ((((status = 'imported'::text) = (imported_at IS NOT NULL)) AND ((property_id IS NULL) OR (status = 'imported'::text))))",
+      "property_import_rows_input_check": "CHECK (((status = 'invalid'::text) = (property_input IS NULL)))",
+      "property_import_rows_number_key": "UNIQUE (batch_id, row_number)",
+      "property_import_rows_pkey": "PRIMARY KEY (id)",
+      "property_import_rows_property_id_fkey": "FOREIGN KEY (property_id) REFERENCES properties(id) ON DELETE SET NULL",
+      "property_import_rows_property_id_key": "UNIQUE (property_id)",
+      "property_import_rows_row_number_check": "CHECK ((row_number > 1))",
+      "property_import_rows_status_check": "CHECK ((status = ANY (ARRAY['ready'::text, 'invalid'::text, 'duplicate'::text, 'imported'::text, 'failed'::text])))"
+    },
+    "indexes": {
+      "idx_property_import_batches_host": "CREATE INDEX idx_property_import_batches_host ON property_import_batches USING btree (host_profile_id, created_at DESC)",
+      "idx_property_import_rows_status": "CREATE INDEX idx_property_import_rows_status ON property_import_rows USING btree (batch_id, status, row_number)",
+      "property_import_batches_pkey": "CREATE UNIQUE INDEX property_import_batches_pkey ON property_import_batches USING btree (id)",
+      "property_import_batches_request_key": "CREATE UNIQUE INDEX property_import_batches_request_key ON property_import_batches USING btree (host_profile_id, client_request_id)",
+      "property_import_rows_number_key": "CREATE UNIQUE INDEX property_import_rows_number_key ON property_import_rows USING btree (batch_id, row_number)",
+      "property_import_rows_pkey": "CREATE UNIQUE INDEX property_import_rows_pkey ON property_import_rows USING btree (id)",
+      "property_import_rows_property_id_key": "CREATE UNIQUE INDEX property_import_rows_property_id_key ON property_import_rows USING btree (property_id)"
+    },
+    "functions": {},
+    "triggers": {},
+    "extensions": []
   }
 }

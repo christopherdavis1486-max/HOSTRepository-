@@ -94,6 +94,42 @@ test("properties and profiles are deleted before generated users", () => {
   assert.ok(users > hostProfiles);
 });
 
+test("import rows and batches are deleted before properties, profiles and users", () => {
+  const rows = script.indexOf('table: "property_import_rows"');
+  const batches = script.indexOf('table: "property_import_batches"');
+  const properties = script.indexOf('table: "properties"');
+
+  assert.ok(rows >= 0);
+  assert.ok(batches > rows);
+  assert.ok(properties > batches);
+});
+
+test("import cleanup is boundary-checked and skipped where migration 050 is absent", () => {
+  assert.match(script, /to_regclass\('public\.property_import_batches'\)/);
+  assert.match(script, /property imports cross the protected data boundary/);
+  assert.match(script, /protected property import totals changed/);
+
+  const boundary = script.indexOf("await assertSafeImportBoundary(client)");
+  const deletion = script.indexOf("for (const step of deleteSteps)");
+  const removed = script.indexOf("await assertImportsRemoved(client)");
+  const commit = script.indexOf('await client.query("COMMIT")');
+
+  assert.ok(boundary >= 0);
+  assert.ok(deletion > boundary);
+  assert.ok(removed > deletion);
+  assert.ok(commit > removed);
+});
+
+test("cleanup never changes audit entries, and still stops on them", () => {
+  assert.doesNotMatch(script, /(DELETE\s+FROM|UPDATE|TRUNCATE(\s+TABLE)?)\s+audit_log/i);
+
+  const diagnostic = script.indexOf("await reportAuditBlockers(client)");
+  const stop = script.indexOf("generated identities cross the protected data boundary");
+
+  assert.ok(diagnostic >= 0);
+  assert.ok(stop > diagnostic);
+});
+
 test("cleanup verifies generated rows are gone before commit", () => {
   assert.match(
     script,

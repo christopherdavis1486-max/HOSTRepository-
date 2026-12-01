@@ -338,6 +338,11 @@ export async function getListingReadiness(
   };
 }
 
+/** Pilot review is the only blocker, so there is nothing left to complete. */
+const PILOT_REVIEW_FIRST =
+  "This listing needs a HOST review before it can be published. " +
+  "Set the status to Draft and save any changes, then publish once HOST has approved it.";
+
 export class ListingReadinessError extends Error {
   readonly code = "LISTING_NOT_READY";
   readonly status = 409;
@@ -346,7 +351,10 @@ export class ListingReadinessError extends Error {
     public readonly report: ListingReadinessReport = { propertyId: "", ready: false, checks: [], missing: [] }
   ) {
     super(
-      report.missing.length > 0
+      report.missing.length === 1 &&
+        report.missing[0].key === "pilotReview"
+        ? PILOT_REVIEW_FIRST
+        : report.missing.length > 0
         ? `Complete these listing requirements before publishing: ${report.missing
             .map((check) => check.label)
             .join(", ")}.`
@@ -358,10 +366,11 @@ export class ListingReadinessError extends Error {
 }
 
 export async function assertListingReady(
-  propertyId: string
+  propertyId: string,
+  queryable: Queryable = db
 ): Promise<ListingReadinessReport> {
   const report =
-    await getListingReadiness(propertyId);
+    await getListingReadiness(propertyId, queryable);
 
   if (!report) {
     throw new Error("Property not found.");

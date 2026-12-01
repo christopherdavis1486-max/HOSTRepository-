@@ -1,0 +1,157 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+import * as importCsv from "./propertyImportCsv";
+
+const require = createRequire(import.meta.url);
+const React = require("react");
+const { JSDOM } = require("jsdom");
+const ts = require("typescript");
+
+const row = (rowNumber: number, status: string, extra = {}) => ({
+  rowNumber, externalReference: null, sourceValues: { name: `P${rowNumber}`, city: "Leeds" }, status, errors: [],
+  propertyInput: status === "invalid" ? null : {
+    name: `P${rowNumber}`, city: "Leeds", addressLine1: "10 High St", postcode: "LS1 1AA", nightlyPrice: 123.5,
+    currency: "GBP", maxGuests: 4, bedrooms: 2, bathrooms: 1.5,
+  },
+  duplicateMatches: null, duplicateFingerprint: null, duplicateApproved: false, propertyId: null, ...extra,
+});
+const batch = (status: string, rows: any[], pending: number) => ({
+  id: "b1", fileName: "p.csv", status, totalRows: rows.length, ignoredColumns: [], createdAt: "2026-11-30T00:00:00Z", rows,
+  counts: {
+    ...Object.fromEntries(["ready", "invalid", "duplicate", "imported", "failed"].map((key) => [key, rows.filter((r) => r.status === key).length])),
+    pending,
+  },
+});
+
+test("import page: map, preview, then import only on an explicit click", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost:3000/host/properties/import" });
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries({
+    window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+    HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  // Loaded after the DOM exists so React attaches change events correctly.
+  const { createRoot } = require("react-dom/client");
+  const posts: { url: string; body: any }[] = [];
+  let failPreview = true;
+  const rows = (approved: boolean) => [
+    row(2, "ready"),
+    row(3, "duplicate", {
+      duplicateApproved: approved, duplicateFingerprint: "f".repeat(64),
+      duplicateMatches: { total: 1, items: [{ key: "row:2", propertyId: null, rowNumber: 2, name: "P2", city: "Leeds", reason: "name_and_location", referencesDiffer: true }] },
+    }),
+    row(4, "invalid", { errors: [{ field: "nightlyPrice", message: "Bad price" }] }),
+  ];
+  const preview = batch("previewed", rows(false), 1);
+  let loseFinalResponse = true;
+  let recorded: any = preview;
+  const fetchStub = async (url: string, options: any) => {
+    let data: any = { success: true, imports: [] };
+    if (options.method === "POST") {
+      const body = JSON.parse(options.body);
+      posts.push({ url, body });
+      if (url.endsWith("/approvals")) {
+        const approved = body.approve.length > 0;
+        recorded = batch("previewed", rows(approved), approved ? 2 : 1);
+        data = { success: true, import: recorded };
+      } else if (!url.endsWith("/import")) {
+        if (failPreview) { failPreview = false; throw new TypeError("network"); }
+        data = { success: true, import: preview };
+      } else {
+        if (posts.filter((p) => p.url.endsWith("/import")).length === 1) recorded = batch("importing", rows(true), 1);
+        else {
+          const withCurrency = { sourceValues: { name: "P", city: "Leeds", currency: "GBP" } };
+          recorded = batch("completed", [
+            row(2, "imported", { propertyId: "x", ...withCurrency }), { ...rows(true)[1], ...withCurrency }, rows(true)[2],
+          ], 0);
+          if (loseFinalResponse) { loseFinalResponse = false; throw new TypeError("network"); }
+        }
+        data = { success: true, import: recorded };
+      }
+    } else if (url.endsWith("/b1")) data = { success: true, import: recorded };
+    return { status: 200, json: async () => data };
+  };
+
+  const compiled = ts.transpileModule(fs.readFileSync("app/host/properties/import/page.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText;
+  const page = { exports: {} as any };
+  vm.runInNewContext(compiled, {
+    module: page, exports: page.exports, window: dom.window, document: dom.window.document, fetch: fetchStub,
+    URLSearchParams, TextDecoder, crypto: globalThis.crypto,
+    require(name: string) {
+      if (name === "react" || name === "react/jsx-runtime") return require(name);
+      if (name === "@/components/HostNav") return { HostNav: () => null };
+      if (name === "@/lib/i18n/useHostI18n") return { useHostI18n: () => ({ ht }) };
+      if (name === "@/lib/hosts/propertyImportCsv") return importCsv;
+      throw new Error("Unexpected import: " + name);
+    },
+  });
+  function ht(text: string) { return text; }
+
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.append(container);
+  const root = createRoot(container);
+  const flush = () => React.act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); });
+  const button = (text: string) => [...container.querySelectorAll("button")].find((b: any) => b.textContent.includes(text)) as any;
+  const click = async (element: any) => { await React.act(async () => element.click()); await flush(); };
+
+  try {
+    await React.act(async () => root.render(React.createElement(page.exports.default)));
+    await flush();
+    const input = container.querySelector("input[type=file]") as any;
+    const csv = "Property name,City,Sleeps,Bedrooms,Bathrooms,Nightly price,host_id\nP2,Leeds,2,1,1,100,evil\n";
+    Object.defineProperty(input, "files", { value: [{ name: "p.csv", size: csv.length, arrayBuffer: async () => new TextEncoder().encode(csv).buffer }] });
+    await React.act(async () => input.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+    await flush();
+    assert.match(container.textContent!, /Columns that will be ignored: host_id/);
+    assert.match(container.textContent!, /No currency column is selected\. Every price will be imported in GBP/);
+
+    await click(button("Check and preview"));
+    assert.match(container.querySelector("[role=alert]")!.textContent!, /network/);
+    await click(button("Check and preview"));
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].body.clientRequestId, posts[1].body.clientRequestId, "a retried preview reuses its request ID");
+    assert.deepEqual(Object.keys(posts[1].body).sort(), ["clientRequestId", "csv", "fileName", "mapping"]);
+    assert.match(container.textContent!, /Nightly price: Bad price/);
+    assert.match(container.textContent!, /Same name and location as row 2/);
+    assert.ok(button("Import as drafts").textContent.includes("(1)"));
+
+    for (const expected of ["10 High St, Leeds, LS1 1AA", "123.50 GBP", "Cleaning fee: 0.00", "Default currency",
+      "3 rows have no currency and use the default GBP.", "The references are different"]) {
+      assert.ok(container.textContent!.includes(expected), expected);
+    }
+    assert.deepEqual([...container.querySelectorAll("tbody tr")[0].querySelectorAll("td")].slice(4, 7).map((cell: any) => cell.textContent), ["4", "2", "1.5"]);
+
+    await click(button("Approve as a new property"));
+    assert.deepEqual(posts.at(-1)!.body, { approve: [{ rowNumber: 3, fingerprint: "f".repeat(64) }], withdraw: [] });
+    assert.ok(button("Import as drafts").textContent.includes("(2)"));
+    await click(button("Withdraw approval"));
+    assert.deepEqual(posts.at(-1)!.body, { approve: [], withdraw: [3] });
+    assert.ok(button("Import as drafts").textContent.includes("(1)"));
+    await click(button("Approve as a new property"));
+    assert.ok(posts.every((post) => !post.url.endsWith("/import")), "nothing is imported before the explicit click");
+
+    await click(button("Import as drafts"));
+    const sent = posts.filter((post) => post.url.endsWith("/import")).map((post) => post.body);
+    assert.deepEqual(sent, [{ confirm: true, retryFailed: false }, { confirm: true }]);
+    // The final response was lost; the page shows what the server recorded.
+    assert.equal(container.querySelector("[role=alert]"), null);
+    assert.match(container.textContent!, /Import finished/);
+    assert.ok(container.textContent!.includes("1 row has no currency and uses the default GBP."));
+    assert.ok(container.querySelector('a[href="/host/properties/x"]'));
+  } finally {
+    await React.act(async () => root.unmount());
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as any)[name];
+    }
+    dom.window.close();
+  }
+});

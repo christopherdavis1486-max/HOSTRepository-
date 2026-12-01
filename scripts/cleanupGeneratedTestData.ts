@@ -10,6 +10,8 @@ const EXECUTION_CONFIRMATION =
 type DeleteStep = {
   table: string;
   sql: string;
+  // Present only once migration 050 has been applied.
+  requiresImportTables?: true;
 };
 
 const deleteSteps: DeleteStep[] = [
@@ -102,6 +104,18 @@ const deleteSteps: DeleteStep[] = [
     table: "bookings",
     sql: `DELETE FROM bookings
           WHERE id IN (SELECT id FROM cleanup_bookings)`,
+  },
+  {
+    table: "property_import_rows",
+    sql: `DELETE FROM property_import_rows
+          WHERE batch_id IN (SELECT id FROM cleanup_import_batches)`,
+    requiresImportTables: true,
+  },
+  {
+    table: "property_import_batches",
+    sql: `DELETE FROM property_import_batches
+          WHERE id IN (SELECT id FROM cleanup_import_batches)`,
+    requiresImportTables: true,
   },
   {
     table: "properties",
@@ -230,6 +244,153 @@ async function createCleanupSets(client: PoolClient) {
   `);
 }
 
+/**
+ * Returns false, and changes nothing, on a database without migration 050.
+ */
+async function createImportCleanupSet(client: PoolClient): Promise<boolean> {
+  const tables = await client.query<{ batches: boolean; rows: boolean }>(`
+    SELECT
+      to_regclass('public.property_import_batches') IS NOT NULL AS batches,
+      to_regclass('public.property_import_rows') IS NOT NULL AS rows
+  `);
+  const { batches, rows } = tables.rows[0];
+
+  if (batches !== rows) {
+    throw new Error("Stopped: the property import tables are incomplete.");
+  }
+  if (!batches) return false;
+
+  await client.query(`
+    CREATE TEMP TABLE cleanup_import_batches
+    ON COMMIT DROP
+    AS
+    SELECT id
+    FROM property_import_batches
+    WHERE host_profile_id IN (SELECT id FROM cleanup_hosts);
+
+    CREATE UNIQUE INDEX cleanup_import_batches_id_idx
+      ON cleanup_import_batches(id);
+  `);
+  return true;
+}
+
+/** Stops if an import links generated identities with preserved data. */
+async function assertSafeImportBoundary(client: PoolClient) {
+  const blockers = await client.query<{
+    check_name: string;
+    rows: number;
+  }>(`
+    SELECT 'generated_imports_created_by_preserved_user' AS check_name,
+           COUNT(*)::int AS rows
+    FROM property_import_batches
+    WHERE id IN (SELECT id FROM cleanup_import_batches)
+      AND created_by_user_id NOT IN (SELECT id FROM cleanup_users)
+
+    UNION ALL
+
+    SELECT 'preserved_imports_created_by_generated_user', COUNT(*)::int
+    FROM property_import_batches
+    WHERE id NOT IN (SELECT id FROM cleanup_import_batches)
+      AND created_by_user_id IN (SELECT id FROM cleanup_users)
+
+    UNION ALL
+
+    SELECT 'generated_import_rows_with_preserved_links', COUNT(*)::int
+    FROM property_import_rows
+    WHERE batch_id IN (SELECT id FROM cleanup_import_batches)
+      AND (
+        duplicate_approved_by NOT IN (SELECT id FROM cleanup_users)
+        OR property_id NOT IN (SELECT id FROM cleanup_properties)
+        OR duplicate_property_id NOT IN (SELECT id FROM cleanup_properties)
+      )
+
+    UNION ALL
+
+    SELECT 'preserved_import_rows_with_generated_links', COUNT(*)::int
+    FROM property_import_rows
+    WHERE batch_id NOT IN (SELECT id FROM cleanup_import_batches)
+      AND (
+        duplicate_approved_by IN (SELECT id FROM cleanup_users)
+        OR property_id IN (SELECT id FROM cleanup_properties)
+        OR duplicate_property_id IN (SELECT id FROM cleanup_properties)
+      )
+
+    ORDER BY check_name
+  `);
+
+  console.log("Import safety boundary checks:");
+  console.table(blockers.rows);
+
+  if (blockers.rows.some((row) => row.rows !== 0)) {
+    throw new Error(
+      "Stopped: property imports cross the protected data boundary.",
+    );
+  }
+}
+
+async function countProtectedImports(client: PoolClient) {
+  const result = await client.query<{ batches: number; rows: number }>(`
+    SELECT
+      (
+        SELECT COUNT(*)::int
+        FROM property_import_batches
+        WHERE id NOT IN (SELECT id FROM cleanup_import_batches)
+      ) AS batches,
+      (
+        SELECT COUNT(*)::int
+        FROM property_import_rows
+        WHERE batch_id NOT IN (SELECT id FROM cleanup_import_batches)
+      ) AS rows
+  `);
+  return result.rows[0];
+}
+
+async function assertImportsRemoved(client: PoolClient) {
+  const result = await client.query<{ batches: number; rows: number }>(`
+    SELECT
+      (
+        SELECT COUNT(*)::int
+        FROM property_import_batches
+        WHERE id IN (SELECT id FROM cleanup_import_batches)
+      ) AS batches,
+      (
+        SELECT COUNT(*)::int
+        FROM property_import_rows
+        WHERE batch_id IN (SELECT id FROM cleanup_import_batches)
+      ) AS rows
+  `);
+
+  if (result.rows[0].batches !== 0 || result.rows[0].rows !== 0) {
+    throw new Error(
+      "Preview failed: generated property imports would remain.",
+    );
+  }
+}
+
+/** Explains an audit_log stop. Read-only: audit entries are never removed here. */
+async function reportAuditBlockers(client: PoolClient) {
+  const sources = await client.query<{
+    source: string;
+    entries: number;
+    users: number;
+  }>(`
+    SELECT
+      CASE WHEN starts_with(action, 'property_import')
+        THEN 'property imports' ELSE 'other' END AS source,
+      COUNT(*)::int AS entries,
+      COUNT(DISTINCT actor_user_id)::int AS users
+    FROM audit_log
+    WHERE actor_user_id IN (SELECT id FROM cleanup_users)
+    GROUP BY 1
+    ORDER BY 1
+  `);
+
+  console.log(
+    "Audit entries by generated users (kept; they block cleanup):",
+  );
+  console.table(sources.rows);
+}
+
 async function assertSafeBoundary(client: PoolClient) {
   const population = await client.query<{
     users: number;
@@ -321,6 +482,9 @@ async function assertSafeBoundary(client: PoolClient) {
   const blocked = blockers.rows.filter((row) => row.rows !== 0);
 
   if (blocked.length > 0) {
+    if (blocked.some((row) => row.check_name === "audit_log")) {
+      await reportAuditBlockers(client);
+    }
     throw new Error(
       "Stopped: generated identities cross the protected data boundary.",
     );
@@ -374,6 +538,12 @@ async function main() {
     await createCleanupSets(client);
     await assertSafeBoundary(client);
 
+    const hasImportTables = await createImportCleanupSet(client);
+    if (hasImportTables) await assertSafeImportBoundary(client);
+    const protectedImportsBefore = hasImportTables
+      ? await countProtectedImports(client)
+      : null;
+
     const protectedBefore = await client.query<{
       users: number;
       bookings: number;
@@ -394,6 +564,10 @@ async function main() {
     const deleted: Array<{ table: string; rows: number }> = [];
 
     for (const step of deleteSteps) {
+      if (step.requiresImportTables && !hasImportTables) {
+        console.log(`Skipping ${step.table}: table is not installed.`);
+        continue;
+      }
       console.log(`Previewing deletion from ${step.table}...`);
       const result = await client.query(step.sql);
       deleted.push({
@@ -473,6 +647,20 @@ async function main() {
       throw new Error(
         "Preview failed: protected user or booking totals changed.",
       );
+    }
+
+    if (protectedImportsBefore) {
+      await assertImportsRemoved(client);
+      const protectedImportsAfter = await countProtectedImports(client);
+
+      if (
+        protectedImportsBefore.batches !== protectedImportsAfter.batches ||
+        protectedImportsBefore.rows !== protectedImportsAfter.rows
+      ) {
+        throw new Error(
+          "Preview failed: protected property import totals changed.",
+        );
+      }
     }
 
     if (execute) {

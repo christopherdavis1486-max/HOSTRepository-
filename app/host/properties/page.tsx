@@ -123,7 +123,7 @@ export default function HostPropertiesPage() {
 
       {state === "loaded" && (
         <>
-          <div className="header header-row"><h1 className="display">{ht("Properties")}</h1><a href="/host/properties/new" className="btn-primary" style={{ marginTop: 0 }}>+ {ht("Add property")}</a></div>
+          <div className="header header-row"><h1 className="display">{ht("Properties")}</h1><div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}><a href="/host/properties/import" className="btn-primary" style={{ marginTop: 0, background: "transparent", color: "var(--ivory)", border: "1px solid var(--stone)" }}>{ht("Import CSV")}</a><a href="/host/properties/new" className="btn-primary" style={{ marginTop: 0 }}>+ {ht("Add property")}</a></div></div>
           <HostNav active="properties" />
 
           <div className="wrap">

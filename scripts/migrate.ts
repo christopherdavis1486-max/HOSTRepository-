@@ -124,6 +124,7 @@ const MIGRATION_FILES = [
   "047_financial_runner_heartbeats.sql",
   "048_setup_review_cases.sql",
   "049_setup_review_digest_deliveries.sql",
+  "050_property_import_batches.sql",
 ];
 
 // Postgres SQLSTATE codes for "the object this statement tries to
@@ -151,6 +152,26 @@ export async function ensureLedgerTable(pool: Pool) {
 export async function alreadyApplied(pool: Pool): Promise<Set<string>> {
   const result = await pool.query(`SELECT filename FROM schema_migrations`);
   return new Set(result.rows.map((r) => r.filename as string));
+}
+
+// Migrations edited after first being written. The ledger records only a
+// filename, so for these a recorded entry is checked against the live schema.
+const REVERIFY_WHEN_RECORDED = new Set(["050_property_import_batches.sql"]);
+
+/** Runs before anything is applied. Reports an outdated schema; never repairs it. */
+async function assertRecordedMigrationsCurrent(pool: Pool, applied: Set<string>, migrationFiles: string[], manifestPath?: string) {
+  const recorded = migrationFiles.filter((name) => REVERIFY_WHEN_RECORDED.has(name) && applied.has(name));
+  if (recorded.length === 0) return;
+  const manifest = loadManifest(manifestPath);
+  const actual = await captureSchemaSnapshot(pool);
+  for (const filename of recorded) {
+    const entry = manifest[filename];
+    if (!entry) throw new Error(`${filename} is recorded as applied but has no entry in the schema manifest, so it cannot be verified. Nothing was applied.`);
+    const { complete, missing } = schemaSatisfiesWithSuccessors(actual, manifestEntryToSnapshot(entry), successorSnapshots(manifest, filename, migrationFiles));
+    if (!complete) {
+      throw new Error(`${filename} is recorded as applied, but this database does not match its current definition (it may have recorded an earlier version). Nothing was applied. Missing or different: ${missing.join(", ")}`);
+    }
+  }
 }
 
 export type MigrationRunResult = { filename: string; outcome: "applied" | "skipped" | "bootstrapped" | "completed" };
@@ -350,6 +371,7 @@ async function verifyOrCompleteStatementByStatement(pool: Pool, filename: string
 export async function runMigrations(pool: Pool, migrationsDir: string, migrationFiles: string[], manifestPath?: string): Promise<MigrationRunResult[]> {
   await ensureLedgerTable(pool);
   const applied = await alreadyApplied(pool);
+  await assertRecordedMigrationsCurrent(pool, applied, migrationFiles, manifestPath);
   const results: MigrationRunResult[] = [];
 
   for (const filename of migrationFiles) {

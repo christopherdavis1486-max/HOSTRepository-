@@ -9,8 +9,9 @@ import { assertSafeTestDatabase } from "../lib/db/testDatabaseGuard";
 import { captureSchemaSnapshot, schemaSatisfies } from "./schemaSnapshot";
 
 const directory = path.resolve("migrations");
-const files = fs.readdirSync(directory).filter(f => f.endsWith(".sql")).sort();
 const latest = "047_financial_runner_heartbeats.sql";
+// Later migrations are out of scope here, so the counts below stay correct.
+const files = fs.readdirSync(directory).filter(f => f.endsWith(".sql") && f <= latest).sort();
 const manifestPath = path.resolve("scripts/migrationSchemaManifest.json");
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 let admin: Pool;

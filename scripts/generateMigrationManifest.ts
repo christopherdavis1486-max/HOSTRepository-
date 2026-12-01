@@ -76,6 +76,7 @@ const MIGRATION_FILES = [
   "047_financial_runner_heartbeats.sql",
   "048_setup_review_cases.sql",
   "049_setup_review_digest_deliveries.sql",
+  "050_property_import_batches.sql",
 ];
 
 function serializeSnapshot(snapshot: SchemaSnapshot) {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole, AuthError } from "@/lib/auth/session";
 import { listPropertiesForHost, createPropertyForHost } from "@/lib/hosts/hostProperties";
+import { HostPropertiesBusyError } from "@/lib/hosts/hostPropertyLock";
 import { createPropertySchema, validationErrorResponse } from "@/lib/validation/schemas";
 import { CompliancePublishError } from "@/lib/compliance/propertyCompliance";
 
@@ -57,6 +58,9 @@ export async function POST(request: NextRequest) {
     }
     if (error instanceof AuthError) {
       return NextResponse.json({ success: false, error: { code: "UNAUTHORIZED", message: error.message } }, { status: error.status });
+    }
+    if (error instanceof HostPropertiesBusyError) {
+      return NextResponse.json({ success: false, error: { code: "PROPERTY_BUSY", message: error.message } }, { status: 503, headers: { "Retry-After": "5" } });
     }
     console.error("[HOST host/properties create]", error);
     return NextResponse.json({ success: false, error: { code: "CREATE_FAILED", message: "Unable to create property." } }, { status: 500 });

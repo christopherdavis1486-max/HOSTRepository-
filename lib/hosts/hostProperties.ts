@@ -1,9 +1,19 @@
-import { db } from "../db";
+import { db, withTransaction } from "../db";
 import crypto from "crypto";
+import type { Pool, PoolClient } from "pg";
 import {
   assertPropertyCanPublish,
   CompliancePublishError,
 } from "../compliance/propertyCompliance";
+import { HostPropertiesBusyError, lockHostProperties } from "./hostPropertyLock";
+
+const PROPERTY_LOCK_WAIT_MS = 5_000;
+
+/**
+ * Pass a transaction client to make creation atomic with the caller's writes.
+ * That caller must already hold the host's property lock.
+ */
+type QueryExecutor = Pick<Pool | PoolClient, "query">;
 
 function generateSlug(name: string): string {
   const base = name
@@ -94,15 +104,16 @@ async function getAmenitiesForProperty(propertyId: string) {
 
 async function setPropertyAmenities(
   propertyId: string,
-  amenityIds: string[]
+  amenityIds: string[],
+  executor: QueryExecutor
 ) {
-  await db.query(
+  await executor.query(
     `DELETE FROM property_amenities WHERE property_id = $1`,
     [propertyId]
   );
 
   for (const amenityId of amenityIds) {
-    await db.query(
+    await executor.query(
       `INSERT INTO property_amenities (property_id, amenity_id)
        VALUES ($1, $2)
        ON CONFLICT DO NOTHING`,
@@ -113,15 +124,25 @@ async function setPropertyAmenities(
 
 export async function createPropertyForHost(
   hostProfileId: string,
-  input: PropertyInput
-) {
+  input: PropertyInput,
+  executor?: QueryExecutor
+): Promise<string> {
   if (input.status === "published") {
     throw new CompliancePublishError();
   }
 
+  if (!executor) {
+    return withTransaction(async (client) => {
+      if (!(await lockHostProperties(client, hostProfileId, PROPERTY_LOCK_WAIT_MS))) {
+        throw new HostPropertiesBusyError();
+      }
+      return createPropertyForHost(hostProfileId, input, client);
+    });
+  }
+
   const slug = generateSlug(input.name ?? "property");
 
-  const result = await db.query(
+  const result = await executor.query(
     `INSERT INTO properties
        (host_id, name, slug, property_type, description, city, district,
         country_code, max_guests, bedrooms, bathrooms, nightly_price,
@@ -180,10 +201,23 @@ export async function createPropertyForHost(
   const propertyId = result.rows[0].id;
 
   if (input.amenityIds && input.amenityIds.length > 0) {
-    await setPropertyAmenities(propertyId, input.amenityIds);
+    await setPropertyAmenities(propertyId, input.amenityIds, executor);
   }
 
   return propertyId as string;
+}
+
+/** The listing was ready until this request's own edits: say what to do next. */
+function explainUnreviewedEdits(error: CompliancePublishError) {
+  const { missing } = error.report;
+  if (!missing.some((check) => check.key === "pilotReview")) return error;
+
+  const others = missing.filter((check) => check.key !== "pilotReview").map((check) => check.label);
+  error.message =
+    "Your changes need a HOST review before this listing can be published, so nothing was saved. " +
+    "Set the status to Draft and save your changes, then publish once HOST has approved them." +
+    (others.length > 0 ? ` Your changes also leave these requirements incomplete: ${others.join(", ")}.` : "");
+  return error;
 }
 
 export async function updatePropertyForHost(
@@ -238,7 +272,14 @@ export async function updatePropertyForHost(
     if (value === undefined) continue;
 
     values.push(value);
-    setClauses.push(`${column} = $${values.length}`);
+    // The edit page submits "" for an empty optional field. When publishing a
+    // draft that is not an edit, so it must not undo the review of unchanged
+    // content.
+    setClauses.push(
+      input.status === "published" && value === ""
+        ? `${column} = CASE WHEN status <> 'published' AND ${column} IS NULL THEN NULL ELSE $${values.length} END`
+        : `${column} = $${values.length}`
+    );
   }
 
   const locationWasSubmitted =
@@ -268,20 +309,63 @@ export async function updatePropertyForHost(
     );
   }
 
-  if (setClauses.length > 0) {
-    values.push(propertyId);
-
-    await db.query(
-      `UPDATE properties
-       SET ${setClauses.join(", ")}, updated_at = NOW()
-       WHERE id = $${values.length}`,
-      values
+  await withTransaction(async (client) => {
+    // The property's own host: an admin may be the one editing.
+    const owner = await client.query(
+      `SELECT host_id FROM properties WHERE id = $1`,
+      [propertyId]
     );
-  }
 
-  if (input.amenityIds !== undefined) {
-    await setPropertyAmenities(propertyId, input.amenityIds);
-  }
+    if (
+      owner.rows[0] &&
+      !(await lockHostProperties(client, owner.rows[0].host_id, PROPERTY_LOCK_WAIT_MS))
+    ) {
+      throw new HostPropertiesBusyError();
+    }
+
+    let publishing = false;
+
+    if (input.status === "published") {
+      // The check above only fails early. This one decides: the property may
+      // have changed during the wait, and the row lock keeps listing,
+      // compliance, review, image and room changes out until this commits.
+      const current = await client.query<{ status: string }>(
+        `SELECT status FROM properties WHERE id = $1 FOR UPDATE`,
+        [propertyId]
+      );
+
+      if (current.rows[0]?.status !== "published") {
+        publishing = true;
+        await assertPropertyCanPublish(propertyId, client);
+      }
+    }
+
+    if (setClauses.length > 0) {
+      values.push(propertyId);
+
+      await client.query(
+        `UPDATE properties
+         SET ${setClauses.join(", ")}, updated_at = NOW()
+         WHERE id = $${values.length}`,
+        values
+      );
+    }
+
+    if (input.amenityIds !== undefined) {
+      await setPropertyAmenities(propertyId, input.amenityIds, client);
+    }
+
+    if (publishing) {
+      // Edits in this request can make the listing incomplete or reset its
+      // review, so what was just saved must be ready too. Otherwise nothing
+      // in this request is kept.
+      try {
+        await assertPropertyCanPublish(propertyId, client);
+      } catch (error) {
+        throw error instanceof CompliancePublishError ? explainUnreviewedEdits(error) : error;
+      }
+    }
+  });
 }
 
 export async function listPropertiesForHost(
