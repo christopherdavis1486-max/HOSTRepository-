@@ -1,4 +1,5 @@
 import type { Locale } from "./config";
+import { importTranslations, translateImportMessage } from "./hostImportMessages";
 
 const translations: Record<Exclude<Locale, "en">, Record<string, string>> = {
   de: {
@@ -48,10 +49,23 @@ Object.assign(translations.es,{"active sessions":"sesiones activas","locked acco
 Object.assign(translations.it,{"active sessions":"sessioni attive","locked accounts":"account bloccati","failed events 24h":"eventi non riusciti (24 h)","active admins":"amministratori attivi","verified":"verificata","not verified":"non verificata","Passkey":"Passkey","present":"presente","missing":"assente","active session":"sessione attiva","success":"riuscito","failure":"non riuscito","Loading security overview…":"Caricamento panoramica sicurezza…","Unable to load security overview.":"Impossibile caricare la panoramica di sicurezza.","Security action completed and recorded.":"Azione di sicurezza completata e registrata.","Action failed.":"Azione non riuscita."});
 Object.assign(translations.nl,{"active sessions":"actieve sessies","locked accounts":"vergrendelde accounts","failed events 24h":"mislukte gebeurtenissen (24 uur)","active admins":"actieve beheerders","verified":"geverifieerd","not verified":"niet geverifieerd","Passkey":"Passkey","present":"aanwezig","missing":"ontbreekt","active session":"actieve sessie","success":"geslaagd","failure":"mislukt","Loading security overview…":"Beveiligingsoverzicht laden…","Unable to load security overview.":"Het beveiligingsoverzicht kon niet worden geladen.","Security action completed and recorded.":"Beveiligingsactie voltooid en vastgelegd.","Action failed.":"Actie mislukt."});
 
+// Portfolio import strings. An existing host translation of the same text wins.
+for (const locale of Object.keys(importTranslations) as Exclude<Locale, "en">[]) {
+  translations[locale] = { ...importTranslations[locale], ...translations[locale] };
+}
+
 const localeTags: Record<Locale,string> = {en:"en-GB",de:"de-DE",fr:"fr-FR",es:"es-ES",it:"it-IT",nl:"nl-NL"};
 
 export function hostDictionary(locale: Locale) {
-  return (source: string) => locale === "en" ? source : translations[locale][source] ?? source;
+  if (locale === "en") return (source: string) => source;
+  const translated: Exclude<Locale, "en"> = locale;
+  const exact = (source: string) => translations[translated][source];
+  return (source: string) => exact(source) ?? translateImportMessage(translated, source, (label) => exact(label) ?? label) ?? source;
+}
+
+/** True when this locale translates the text, either exactly or as an import message that carries values. */
+export function hasHostTranslation(locale: Exclude<Locale, "en">, source: string) {
+  return Object.prototype.hasOwnProperty.call(translations[locale], source) || translateImportMessage(locale, source, (label) => label) !== null;
 }
 
 export function formatHostDate(value: string, locale: Locale) {
