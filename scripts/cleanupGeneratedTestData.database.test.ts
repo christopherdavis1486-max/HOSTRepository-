@@ -1,27 +1,33 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { Pool } from "pg";
 import { runMigrations } from "./migrate";
-import { assertSafeTestDatabase } from "../lib/db/testDatabaseGuard";
+import { allowListedEnvironment, prepareDisposableConnection, verifyDisposableTestServer } from "../lib/db/disposableTestServer";
+import { createDisposableDatabase, createDisposableDatabaseName, dropDisposableDatabase } from "../lib/db/disposableDatabaseName";
 
 /**
- * Runs the real script, only ever in its rollback-only preview, against a
- * disposable database created and dropped here.
+ * Runs the real script, only ever in its rollback-only preview, on the
+ * disposable test cluster (docs/disposable-test-cluster.md), in a database
+ * created and dropped here.
  */
 const directory = path.resolve("migrations");
 const files = fs.readdirSync(directory).filter((file) => file.endsWith(".sql")).sort();
 const manifestPath = path.resolve("scripts/migrationSchemaManifest.json");
-const databaseName = "host_cleanup_preview_" + crypto.randomBytes(8).toString("hex");
+const databaseName = createDisposableDatabaseName("cleanupPreview");
 const GENERATED_USERS = 7_943;
 
 let admin: Pool;
 let pool: Pool;
-let databaseUrl: string;
+/** The script's own connection string for the temporary database. It holds the password, so it goes only into the child's environment. */
+let childDatabaseUrl: string;
 let created = false;
+
+/** The child receives only the allow-listed variables, never this process's other settings or secrets. */
+const childEnvironment = () =>
+  allowListedEnvironment(process.env, { DATABASE_URL: childDatabaseUrl, CONFIRM_GENERATED_TEST_CLEANUP: "" });
 
 type Host = { userId: string; hostId: string; propertyId: string; batchId: string };
 let generated: Host;
@@ -55,7 +61,8 @@ async function host(email: string): Promise<Host> {
 
 function preview() {
   const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/cleanupGeneratedTestData.ts"], {
-    env: { ...process.env, DATABASE_URL: databaseUrl, CONFIRM_GENERATED_TEST_CLEANUP: "" },
+    // Type-only: Next.js types require NODE_ENV in ProcessEnv; the allow-listed environment deliberately omits it.
+    env: childEnvironment() as NodeJS.ProcessEnv,
     encoding: "utf8", timeout: 120_000,
   });
   return { status: result.status, output: result.stdout + result.stderr };
@@ -78,15 +85,16 @@ async function previewUnchanged() {
 }
 
 before(async () => {
-  assertSafeTestDatabase();
-  const url = new URL(process.env.DATABASE_URL!);
-  assert.equal(url.search, "");
-  admin = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
-  await admin.query(`CREATE DATABASE "${databaseName}" TEMPLATE template0`);
+  const connection = prepareDisposableConnection();
+  admin = new Pool({ ...connection.poolConfig("host_disposable"), max: 1, connectionTimeoutMillis: 5000 });
+  await verifyDisposableTestServer(admin);
+  await createDisposableDatabase(admin, "cleanupPreview", databaseName);
   created = true;
+  const url = new URL(connection.url.toString());
   url.pathname = "/" + databaseName;
-  databaseUrl = url.toString();
-  pool = new Pool({ connectionString: databaseUrl, max: 3, connectionTimeoutMillis: 5000 });
+  url.password = connection.password();
+  childDatabaseUrl = url.toString();
+  pool = new Pool({ ...connection.poolConfig(databaseName), max: 3, connectionTimeoutMillis: 5000 });
   await runMigrations(pool, directory, files, manifestPath);
   generated = await host("generated@test.host");
   preserved = await host("preserved@example.com");
@@ -98,7 +106,7 @@ before(async () => {
 
 after(async () => {
   if (pool) await pool.end();
-  if (created) await admin.query(`DROP DATABASE "${databaseName}"`);
+  if (created) await dropDisposableDatabase(admin, "cleanupPreview", databaseName);
   if (admin) await admin.end();
 });
 
@@ -174,7 +182,8 @@ test("imports linking generated and preserved data stop cleanup", async () => {
 test("execution stays blocked outside the approved host", async () => {
   const before = await counts();
   const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/cleanupGeneratedTestData.ts", "--execute"], {
-    env: { ...process.env, DATABASE_URL: databaseUrl, CONFIRM_GENERATED_TEST_CLEANUP: "" }, encoding: "utf8", timeout: 60_000,
+    // Type-only: Next.js types require NODE_ENV in ProcessEnv; the allow-listed environment deliberately omits it.
+    env: childEnvironment() as NodeJS.ProcessEnv, encoding: "utf8", timeout: 60_000,
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Execution blocked: unexpected database host/);

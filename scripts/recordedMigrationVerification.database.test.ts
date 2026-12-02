@@ -1,19 +1,22 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Pool } from "pg";
 import { alreadyApplied, runMigrations } from "./migrate";
-import { assertSafeTestDatabase } from "../lib/db/testDatabaseGuard";
+import { prepareDisposableConnection, verifyDisposableTestServer } from "../lib/db/disposableTestServer";
+import { createDisposableDatabase, createDisposableDatabaseName, dropDisposableDatabase } from "../lib/db/disposableDatabaseName";
 
-/** Runs only in a disposable database, created and dropped here. */
+/**
+ * Runs only on the disposable test cluster (docs/disposable-test-cluster.md),
+ * in a database created and dropped here.
+ */
 const MIGRATION = "050_property_import_batches.sql";
 const directory = path.resolve("migrations");
 const files = fs.readdirSync(directory).filter((file) => file.endsWith(".sql")).sort();
 const manifestPath = path.resolve("scripts/migrationSchemaManifest.json");
-const databaseName = "host_recorded_migration_" + crypto.randomBytes(8).toString("hex");
+const databaseName = createDisposableDatabaseName("recordedMigration");
 const PENDING = "999_pending_test.sql";
 const withPending = [...files, PENDING];
 
@@ -23,14 +26,12 @@ let created = false;
 let temporary: string;
 
 before(async () => {
-  assertSafeTestDatabase();
-  const url = new URL(process.env.DATABASE_URL!);
-  assert.equal(url.search, "");
-  admin = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 5000 });
-  await admin.query(`CREATE DATABASE "${databaseName}" TEMPLATE template0`);
+  const connection = prepareDisposableConnection();
+  admin = new Pool({ ...connection.poolConfig("host_disposable"), max: 1, connectionTimeoutMillis: 5000 });
+  await verifyDisposableTestServer(admin);
+  await createDisposableDatabase(admin, "recordedMigration", databaseName);
   created = true;
-  url.pathname = "/" + databaseName;
-  pool = new Pool({ connectionString: url.toString(), max: 3, connectionTimeoutMillis: 5000 });
+  pool = new Pool({ ...connection.poolConfig(databaseName), max: 3, connectionTimeoutMillis: 5000 });
 
   temporary = fs.mkdtempSync(path.join(os.tmpdir(), "host-recorded-migration-"));
   for (const file of files) fs.copyFileSync(path.join(directory, file), path.join(temporary, file));
@@ -40,7 +41,7 @@ before(async () => {
 
 after(async () => {
   if (pool) await pool.end();
-  if (created) await admin.query(`DROP DATABASE "${databaseName}"`);
+  if (created) await dropDisposableDatabase(admin, "recordedMigration", databaseName);
   if (admin) await admin.end();
   if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
 });

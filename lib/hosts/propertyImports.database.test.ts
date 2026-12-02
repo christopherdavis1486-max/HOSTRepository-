@@ -5,19 +5,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { Pool } from "pg";
 import { NextRequest } from "next/server";
-import { assertSafeTestDatabase } from "../db/testDatabaseGuard";
+import { prepareDisposableConnection, verifyDisposableTestServer } from "../db/disposableTestServer";
+import { createDisposableDatabase, createDisposableDatabaseName, dropDisposableDatabase } from "../db/disposableDatabaseName";
 import { alreadyApplied, runMigrations } from "../../scripts/migrate";
 import { captureSchemaSnapshot, schemaSatisfies } from "../../scripts/schemaSnapshot";
 
 /**
- * Runs against a disposable database built from every real migration, so
- * the shared host_test database is neither migrated nor written to.
+ * Runs only on the disposable test cluster (docs/disposable-test-cluster.md),
+ * in a database built from every real migration, created and dropped here.
  */
 const MIGRATION = "050_property_import_batches.sql";
 const directory = path.resolve("migrations");
 const files = fs.readdirSync(directory).filter((file) => file.endsWith(".sql")).sort();
 const manifestPath = path.resolve("scripts/migrationSchemaManifest.json");
-const databaseName = "host_property_import_" + crypto.randomBytes(8).toString("hex");
+const databaseName = createDisposableDatabaseName("propertyImports");
 
 let admin: Pool;
 let pool: Pool;
@@ -46,15 +47,13 @@ class AuthError extends Error {
 }
 
 before(async () => {
-  assertSafeTestDatabase();
-  const source = new URL(process.env.DATABASE_URL!);
-  admin = new Pool({ connectionString: source.toString(), max: 1, connectionTimeoutMillis: 5000 });
-  await admin.query(`CREATE DATABASE "${databaseName}" TEMPLATE template0`);
+  const connection = prepareDisposableConnection();
+  admin = new Pool({ ...connection.poolConfig("host_disposable"), max: 1, connectionTimeoutMillis: 5000 });
+  await verifyDisposableTestServer(admin);
+  await createDisposableDatabase(admin, "propertyImports", databaseName);
   created = true;
-  const url = new URL(source.toString());
-  url.pathname = "/" + databaseName;
   pool = new Pool({
-    connectionString: url.toString(), max: 10, connectionTimeoutMillis: 5000,
+    ...connection.poolConfig(databaseName), max: 10, connectionTimeoutMillis: 5000,
     options: "-c statement_timeout=30000 -c lock_timeout=10000",
   });
 
@@ -121,7 +120,7 @@ before(async () => {
 
 after(async () => {
   if (pool) await pool.end();
-  if (created) await admin.query(`DROP DATABASE "${databaseName}"`);
+  if (created) await dropDisposableDatabase(admin, "propertyImports", databaseName);
   if (admin) await admin.end();
 });
 
