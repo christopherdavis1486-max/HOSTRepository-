@@ -333,7 +333,13 @@ export default function ImportPropertiesPage() {
                   </p>
                   <input
                     type="file" accept=".csv,text/csv" aria-label={ht("Choose a CSV file")} disabled={busy}
-                    onChange={(event) => { void chooseFile(event.target.files?.[0]); }}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      // Browsers fire no change event when the same file is chosen again, so a
+                      // corrected file saved under the same name would otherwise never be re-read.
+                      event.target.value = "";
+                      void chooseFile(file);
+                    }}
                   />
                   <div className="actions">
                     <button type="button" className="btn-secondary" onClick={downloadTemplate}>{ht("Download template")}</button>

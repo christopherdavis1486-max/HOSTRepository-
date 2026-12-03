@@ -106,10 +106,32 @@ test("import page: map, preview, then import only on an explicit click", async (
     await React.act(async () => root.render(React.createElement(page.exports.default)));
     await flush();
     const input = container.querySelector("input[type=file]") as any;
+    // jsdom cannot reproduce a browser suppressing the change event for an unchanged
+    // selection, so check the mechanism that prevents it: the selection is cleared.
+    // As in a browser, clearing the value empties the files list, so the page must
+    // capture the chosen File before clearing; the File itself stays readable.
+    let selected: any[] = [];
+    let cleared = 0;
+    Object.defineProperty(input, "files", { configurable: true, get: () => selected });
+    Object.defineProperty(input, "value", {
+      configurable: true, get: () => "",
+      set: (next: string) => { if (next === "") { cleared++; selected = []; } },
+    });
+    const choose = async (text: string) => {
+      selected = [{ name: "p.csv", size: text.length, arrayBuffer: async () => new TextEncoder().encode(text).buffer }];
+      await React.act(async () => input.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
+      await flush();
+    };
+
+    // The host picks a file with no rows, corrects it, then picks the same file again.
+    await choose("Property name,City\n");
+    assert.match(container.querySelector("[role=alert]")!.textContent!, /The file has no property rows/);
+    assert.equal(cleared, 1, "the selection is cleared so the same file can be chosen again");
     const csv = "Property name,City,Sleeps,Bedrooms,Bathrooms,Nightly price,host_id\nP2,Leeds,2,1,1,100,evil\n";
-    Object.defineProperty(input, "files", { value: [{ name: "p.csv", size: csv.length, arrayBuffer: async () => new TextEncoder().encode(csv).buffer }] });
-    await React.act(async () => input.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
-    await flush();
+    await choose(csv);
+    assert.equal(cleared, 2);
+    assert.equal(container.querySelector("[role=alert]"), null, "the corrected file replaces the earlier error");
+    assert.match(container.textContent!, /p\.csv · 1 rows/);
     assert.match(container.textContent!, /Columns that will be ignored: host_id/);
     assert.match(container.textContent!, /No currency column is selected\. Every price will be imported in GBP/);
 
