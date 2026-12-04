@@ -539,7 +539,7 @@ export const importTranslations: Record<TranslatedLocale, Record<string, string>
 /**
  * English import messages that carry values, in the form the server or the
  * CSV reader produces them. {field} is an import field label and is itself
- * translated; {row}, {count}, {min} and {max} are whole numbers; {text} is
+ * translated; {row}, {count}, {total}, {min} and {max} are whole numbers; {text} is
  * shown exactly as received, because it names something from the host's own
  * file or a value the file must contain verbatim.
  */
@@ -560,11 +560,19 @@ export const IMPORT_MESSAGE_TEMPLATES = [
   "Too big: expected string to have <={max} characters",
   "Too big: expected number to be <={max}",
   "Too small: expected number to be >={min}",
+  // Recent imports: properties imported out of the rows in the file.
+  "Imported: {count} of {total}",
 ] as const;
 
 type ImportMessageTemplate = (typeof IMPORT_MESSAGE_TEMPLATES)[number];
 
-export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportMessageTemplate, string>> = {
+/**
+ * A translation that changes with {count}: "one" for a count the locale treats
+ * as singular (in French that includes 0), "other" for the rest.
+ */
+export type CountedTranslation = { one: string; other: string };
+
+export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportMessageTemplate, string | CountedTranslation>> = {
   de: {
     "Row {row}: unexpected text after a closing quote.": "Zeile {row}: unerwarteter Text nach einem schließenden Anführungszeichen.",
     "Row {row}: a quoted value is never closed.": "Zeile {row}: Ein Wert in Anführungszeichen wird nicht geschlossen.",
@@ -582,6 +590,7 @@ export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportM
     "Too big: expected string to have <={max} characters": "Zu lang: höchstens {max} Zeichen",
     "Too big: expected number to be <={max}": "Zu groß: höchstens {max}",
     "Too small: expected number to be >={min}": "Zu klein: mindestens {min}",
+    "Imported: {count} of {total}": "{count} von {total} Unterkünften importiert",
   },
   fr: {
     "Row {row}: unexpected text after a closing quote.": "Ligne {row} : texte inattendu après un guillemet fermant.",
@@ -600,6 +609,10 @@ export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportM
     "Too big: expected string to have <={max} characters": "Trop long : {max} caractères maximum",
     "Too big: expected number to be <={max}": "Trop élevé : {max} maximum",
     "Too small: expected number to be >={min}": "Trop faible : {min} minimum",
+    "Imported: {count} of {total}": {
+      one: "{count} hébergement importé sur {total}",
+      other: "{count} hébergements importés sur {total}",
+    },
   },
   es: {
     "Row {row}: unexpected text after a closing quote.": "Fila {row}: texto inesperado después de unas comillas de cierre.",
@@ -618,6 +631,10 @@ export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportM
     "Too big: expected string to have <={max} characters": "Demasiado largo: {max} caracteres como máximo",
     "Too big: expected number to be <={max}": "Demasiado alto: {max} como máximo",
     "Too small: expected number to be >={min}": "Demasiado bajo: {min} como mínimo",
+    "Imported: {count} of {total}": {
+      one: "{count} alojamiento importado de {total}",
+      other: "{count} alojamientos importados de {total}",
+    },
   },
   it: {
     "Row {row}: unexpected text after a closing quote.": "Riga {row}: testo imprevisto dopo una virgoletta di chiusura.",
@@ -636,6 +653,10 @@ export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportM
     "Too big: expected string to have <={max} characters": "Troppo lungo: al massimo {max} caratteri",
     "Too big: expected number to be <={max}": "Troppo alto: al massimo {max}",
     "Too small: expected number to be >={min}": "Troppo basso: almeno {min}",
+    "Imported: {count} of {total}": {
+      one: "{count} alloggio importato su {total}",
+      other: "{count} alloggi importati su {total}",
+    },
   },
   nl: {
     "Row {row}: unexpected text after a closing quote.": "Rij {row}: onverwachte tekst na een sluitend aanhalingsteken.",
@@ -654,15 +675,16 @@ export const importTemplateTranslations: Record<TranslatedLocale, Record<ImportM
     "Too big: expected string to have <={max} characters": "Te lang: maximaal {max} tekens",
     "Too big: expected number to be <={max}": "Te hoog: maximaal {max}",
     "Too small: expected number to be >={min}": "Te laag: minimaal {min}",
+    "Imported: {count} of {total}": "{count} van {total} accommodaties geïmporteerd",
   },
 };
 
-const PLACEHOLDER = /\{(field|row|count|min|max|text)\}/g;
+const PLACEHOLDER = /\{(field|row|count|total|min|max|text)\}/g;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // Longest first, so a label that starts another label cannot match early.
 const FIELD_LABELS = IMPORT_FIELDS.map((field) => escapeRegExp(field.label)).sort((a, b) => b.length - a.length).join("|");
 const VALUE_PATTERNS: Record<string, string> = {
-  field: `(?:${FIELD_LABELS})`, row: "\\d+", count: "\\d+", min: "\\d+", max: "\\d+", text: "[\\s\\S]+",
+  field: `(?:${FIELD_LABELS})`, row: "\\d+", count: "\\d+", total: "\\d+", min: "\\d+", max: "\\d+", text: "[\\s\\S]+",
 };
 
 const compiledTemplates = IMPORT_MESSAGE_TEMPLATES.map((source) => {
@@ -677,6 +699,11 @@ const compiledTemplates = IMPORT_MESSAGE_TEMPLATES.map((source) => {
   return { source, names, pattern: new RegExp(`^${pattern}${escapeRegExp(source.slice(last))}$`) };
 });
 
+/** Which form of a counted translation a {count} value takes in this locale. */
+export function countForm(locale: TranslatedLocale, count: string | undefined): keyof CountedTranslation {
+  return count !== undefined && new Intl.PluralRules(locale).select(Number(count)) === "one" ? "one" : "other";
+}
+
 /**
  * Translates an import message that carries values, or returns null when the
  * text is not one of them. `translateLabel` translates a {field} value.
@@ -688,7 +715,9 @@ export function translateImportMessage(
     const match = pattern.exec(text);
     if (!match) continue;
     const values = new Map(names.map((name, index) => [name, name === "field" ? translateLabel(match[index + 1]) : match[index + 1]]));
-    return importTemplateTranslations[locale][source].replace(PLACEHOLDER, (_, name: string) => values.get(name) ?? "");
+    const translation = importTemplateTranslations[locale][source];
+    const chosen = typeof translation === "string" ? translation : translation[countForm(locale, values.get("count"))];
+    return chosen.replace(PLACEHOLDER, (_, name: string) => values.get(name) ?? "");
   }
   return null;
 }

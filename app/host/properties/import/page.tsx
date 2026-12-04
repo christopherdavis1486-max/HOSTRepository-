@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HostNav } from "@/components/HostNav";
+import { LOCALE_TAGS } from "@/lib/i18n/config";
 import { useHostI18n } from "@/lib/i18n/useHostI18n";
 import {
   IMPORT_DEFAULT_CURRENCY, IMPORT_FIELDS, IMPORT_MAX_BYTES, IMPORT_MAX_ROWS,
@@ -54,7 +55,7 @@ async function call(path: string, body?: unknown) {
 }
 
 export default function ImportPropertiesPage() {
-  const { ht } = useHostI18n();
+  const { ht, locale } = useHostI18n();
   const [access, setAccess] = useState<Access>("checking");
   const [recent, setRecent] = useState<ImportSummary[]>([]);
   const [fileName, setFileName] = useState("");
@@ -394,7 +395,9 @@ export default function ImportPropertiesPage() {
                       <button key={item.id} type="button" className="recent" onClick={() => { void openBatch(item.id); }}>
                         <span>{item.fileName}</span>
                         <span className="muted">
-                          {new Date(item.createdAt).toLocaleString()} · {ht(BATCH_LABELS[item.status])} · {item.counts.imported}/{item.totalRows}
+                          {/* The page's language, with the same date-and-time detail and the browser's time zone. */}
+                          {new Date(item.createdAt).toLocaleString(LOCALE_TAGS[locale])} · {ht(BATCH_LABELS[item.status])}
+                          {" · "}{ht(`Imported: ${item.counts.imported} of ${item.totalRows}`)}
                         </span>
                       </button>
                     ))}

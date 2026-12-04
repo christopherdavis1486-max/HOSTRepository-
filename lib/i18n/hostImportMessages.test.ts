@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { SUPPORTED_LOCALES } from "./config";
 import { hasHostTranslation, hostDictionary } from "./hostMessages";
 import { IMPORT_MESSAGE_TEMPLATES, importTemplateTranslations, importTranslations } from "./hostImportMessages";
 import {
@@ -98,6 +99,9 @@ test("every import page string is translated in every locale", () => {
   assert.ok(!strings.includes("propertyType") && !strings.includes("importing"), "values that are not shown are not scanned");
   assert.match(read("app/host/properties/page.tsx"), /ht\("Import CSV"\)/);
   assertTranslated(strings, "Import page strings");
+  // The recent-imports count carries values, so the scan above cannot see it.
+  assert.match(page, /ht\(`Imported: \$\{[^}]+\} of \$\{[^}]+\}`\)/);
+  assertTranslated(["Imported: 0 of 1", "Imported: 3 of 10", "Imported: 500 of 500"], "Recent-imports count");
 });
 
 const literalPattern = String.raw`(?:"((?:[^"\\]|\\.)*)"|\x60((?:[^\x60\\]|\\.)*)\x60)`;
@@ -243,6 +247,26 @@ test("messages produced by real CSV, mapping and row checks are translated, keep
   }
 });
 
+test("the recent-imports count agrees with one property and with several, in every locale", () => {
+  const expected: Record<string, [string, string, string]> = {
+    en: ["Imported: 1 of 10", "Imported: 3 of 10", "Imported: 0 of 10"],
+    de: ["1 von 10 Unterkünften importiert", "3 von 10 Unterkünften importiert", "0 von 10 Unterkünften importiert"],
+    fr: ["1 hébergement importé sur 10", "3 hébergements importés sur 10", "0 hébergement importé sur 10"],
+    es: ["1 alojamiento importado de 10", "3 alojamientos importados de 10", "0 alojamientos importados de 10"],
+    it: ["1 alloggio importato su 10", "3 alloggi importati su 10", "0 alloggi importati su 10"],
+    nl: ["1 van 10 accommodaties geïmporteerd", "3 van 10 accommodaties geïmporteerd", "0 van 10 accommodaties geïmporteerd"],
+  };
+  assert.deepEqual(Object.keys(expected).sort(), [...SUPPORTED_LOCALES].sort(), "every supported page locale is checked");
+  for (const locale of SUPPORTED_LOCALES) {
+    const t = hostDictionary(locale);
+    assert.deepEqual([t("Imported: 1 of 10"), t("Imported: 3 of 10"), t("Imported: 0 of 10")], expected[locale], locale);
+    // The imported count comes before the total, including when both are the same size or larger.
+    assert.match(t("Imported: 1 of 1"), /^\D*1\D+1\D*$/, `${locale}: 1 of 1`);
+    assert.match(t("Imported: 12 of 500"), /^\D*12\D+500\D*$/, `${locale} keeps the imported count before the total`);
+    assert.match(t("Imported: 500 of 500"), /^\D*500\D+500\D*$/, `${locale}: 500 of 500`);
+  }
+});
+
 test("blank column headings never produce a heading message with an empty value", () => {
   // Blank and space-only headings are not compared, so several of them are not a duplicate.
   assert.deepEqual(parseCsv("Name,, \n1,2,3").headers, ["Name", "", ""]);
@@ -260,7 +284,13 @@ test("import translations cover the same keys in every locale and keep every pla
     assert.deepEqual(Object.keys(importTranslations[locale]).sort(), english, `${locale} has the same import keys as de`);
     assert.deepEqual(Object.keys(importTemplateTranslations[locale]).sort(), [...IMPORT_MESSAGE_TEMPLATES].sort(), `${locale} has every template`);
     for (const source of IMPORT_MESSAGE_TEMPLATES) {
-      assert.deepEqual(placeholders(importTemplateTranslations[locale][source]), placeholders(source), `${locale}: ${source}`);
+      const translation = importTemplateTranslations[locale][source];
+      if (typeof translation !== "string") {
+        assert.ok(source.includes("{count}"), `${locale}: ${source} only varies with a count it carries`);
+      }
+      for (const text of typeof translation === "string" ? [translation] : [translation.one, translation.other]) {
+        assert.deepEqual(placeholders(text), placeholders(source), `${locale}: ${source}`);
+      }
     }
     for (const [source, translation] of Object.entries(importTranslations[locale])) {
       assert.ok(translation.trim() !== "", `${locale}: ${source} is not blank`);

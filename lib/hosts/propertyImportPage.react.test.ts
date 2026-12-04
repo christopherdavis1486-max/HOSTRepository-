@@ -4,6 +4,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { createRequire } from "node:module";
 import * as importCsv from "./propertyImportCsv";
+import * as i18nConfig from "../i18n/config";
+import { hostDictionary } from "../i18n/hostMessages";
 
 const require = createRequire(import.meta.url);
 const React = require("react");
@@ -26,7 +28,10 @@ const batch = (status: string, rows: any[], pending: number) => ({
   },
 });
 
-test("import page: map, preview, then import only on an explicit click", async () => {
+type HostI18n = { ht: (text: string) => string; locale: string };
+
+/** Renders the real page with a stubbed API and the given page language. */
+async function mountPage(fetchStub: (url: string, options: any) => Promise<unknown>, i18n: HostI18n) {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost:3000/host/properties/import" });
   const originals = new Map<string, PropertyDescriptor | undefined>();
   for (const [name, value] of Object.entries({
@@ -38,6 +43,46 @@ test("import page: map, preview, then import only on an explicit click", async (
   }
   // Loaded after the DOM exists so React attaches change events correctly.
   const { createRoot } = require("react-dom/client");
+  const compiled = ts.transpileModule(fs.readFileSync("app/host/properties/import/page.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText;
+  const page = { exports: {} as any };
+  vm.runInNewContext(compiled, {
+    module: page, exports: page.exports, window: dom.window, document: dom.window.document, fetch: fetchStub,
+    URLSearchParams, TextDecoder, crypto: globalThis.crypto,
+    require(name: string) {
+      if (name === "react" || name === "react/jsx-runtime") return require(name);
+      if (name === "@/components/HostNav") return { HostNav: () => null };
+      if (name === "@/lib/i18n/useHostI18n") return { useHostI18n: () => i18n };
+      if (name === "@/lib/i18n/config") return i18nConfig;
+      if (name === "@/lib/hosts/propertyImportCsv") return importCsv;
+      throw new Error("Unexpected import: " + name);
+    },
+  });
+
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.append(container);
+  const root = createRoot(container);
+  const flush = () => React.act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); });
+  const cleanup = async () => {
+    await React.act(async () => root.unmount());
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as any)[name];
+    }
+    dom.window.close();
+  };
+  try {
+    await React.act(async () => root.render(React.createElement(page.exports.default)));
+    await flush();
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+  return { dom, container, flush, cleanup };
+}
+
+test("import page: map, preview, then import only on an explicit click", async () => {
   const posts: { url: string; body: any }[] = [];
   let failPreview = true;
   const rows = (approved: boolean) => [
@@ -78,33 +123,11 @@ test("import page: map, preview, then import only on an explicit click", async (
     return { status: 200, json: async () => data };
   };
 
-  const compiled = ts.transpileModule(fs.readFileSync("app/host/properties/import/page.tsx", "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
-  const page = { exports: {} as any };
-  vm.runInNewContext(compiled, {
-    module: page, exports: page.exports, window: dom.window, document: dom.window.document, fetch: fetchStub,
-    URLSearchParams, TextDecoder, crypto: globalThis.crypto,
-    require(name: string) {
-      if (name === "react" || name === "react/jsx-runtime") return require(name);
-      if (name === "@/components/HostNav") return { HostNav: () => null };
-      if (name === "@/lib/i18n/useHostI18n") return { useHostI18n: () => ({ ht }) };
-      if (name === "@/lib/hosts/propertyImportCsv") return importCsv;
-      throw new Error("Unexpected import: " + name);
-    },
-  });
-  function ht(text: string) { return text; }
-
-  const container = dom.window.document.createElement("div");
-  dom.window.document.body.append(container);
-  const root = createRoot(container);
-  const flush = () => React.act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); });
+  const { dom, container, flush, cleanup } = await mountPage(fetchStub, { ht: (text) => text, locale: "en" });
   const button = (text: string) => [...container.querySelectorAll("button")].find((b: any) => b.textContent.includes(text)) as any;
   const click = async (element: any) => { await React.act(async () => element.click()); await flush(); };
 
   try {
-    await React.act(async () => root.render(React.createElement(page.exports.default)));
-    await flush();
     const input = container.querySelector("input[type=file]") as any;
     // jsdom cannot reproduce a browser suppressing the change event for an unchanged
     // selection, so check the mechanism that prevents it: the selection is cleared.
@@ -169,11 +192,37 @@ test("import page: map, preview, then import only on an explicit click", async (
     assert.ok(container.textContent!.includes("1 row has no currency and uses the default GBP."));
     assert.ok(container.querySelector('a[href="/host/properties/x"]'));
   } finally {
-    await React.act(async () => root.unmount());
-    for (const [name, descriptor] of originals) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete (globalThis as any)[name];
-    }
-    dom.window.close();
+    await cleanup();
   }
+});
+
+test("recent imports: a labelled imported count, and dates in the page's language", async () => {
+  const createdAt = "2026-11-30T15:45:00Z";
+  const recent = { ...batch("completed", [], 0), totalRows: 10, counts: { ...batch("completed", [], 0).counts, imported: 3 } };
+  const fetchStub = async () => ({ status: 200, json: async () => ({ success: true, imports: [{ ...recent, createdAt }] }) });
+  const shown = async (locale: "en" | "de" | "nl") => {
+    const { container, cleanup } = await mountPage(fetchStub, { ht: hostDictionary(locale), locale });
+    try {
+      const entry = container.querySelector("button.recent");
+      assert.ok(entry, `${locale}: the recent import is listed`);
+      return entry.textContent!;
+    } finally {
+      await cleanup();
+    }
+  };
+
+  const english = await shown("en");
+  assert.ok(english.includes("Imported: 3 of 10"), english);
+  assert.ok(!english.includes("3/10"), "the bare count is gone");
+  assert.ok((await shown("de")).includes("3 von 10 Unterkünften importiert"));
+
+  // Each language's own full date and time (the default detail, in the local time
+  // zone), so the result depends on the page's language, not the browser's.
+  const dates = new Map<string, string>();
+  for (const locale of ["en", "de", "nl"] as const) {
+    const expected = new Date(createdAt).toLocaleString(i18nConfig.LOCALE_TAGS[locale]);
+    assert.ok((await shown(locale)).includes(expected), `${locale} shows ${expected}`);
+    dates.set(locale, expected);
+  }
+  assert.equal(new Set(dates.values()).size, 3, "the three languages format the date differently, so the check can tell them apart");
 });
